@@ -33,29 +33,17 @@ if (WEB / "project-background.webp").exists():
         (WEB / "project-background.webp").read_bytes()).decode("ascii")
 template = template.replace("__PROJECT_ART__", art).replace("__PROJECT_BG__", background)
 snapshot = json.loads((ROOT / "data/snapshot.json").read_text())
-# Pack homogeneous transaction rows without dropping any field or record.
-import copy
-embedded = copy.deepcopy(snapshot)
-for key in ("trades", "burns"):
-    part = embedded.get(key, {})
-    rows = part.get("rows", [])
-    if rows and all(isinstance(row, dict) and row.keys() == rows[0].keys() for row in rows):
-        keys = list(rows[0])
-        part["_packedRows"] = {"keys": keys, "rows": [[row[k] for k in keys] for row in rows]}
-        del part["rows"]
-decoder = """function unpackEmbeddedSnapshot(s){
-for(const key of ['trades','burns']){
- const part=s[key], p=part?._packedRows;
- if(p){part.rows=p.rows.map(row=>Object.fromEntries(p.keys.map((k,i)=>[k,row[i]])));delete part._packedRows;}
-}
-return s;
-}
-"""
+from scripts.snapshot_codec import encode, decode
+payload = encode(snapshot)
+assert decode(payload) == snapshot
 needle = 'JSON.parse($("snapshot").textContent)'
 assert template.count(needle) == 1
-template = template.replace(needle, 'unpackEmbeddedSnapshot(' + needle + ')')
-template = template.replace('let snapshot=unpackEmbeddedSnapshot', decoder + 'let snapshot=unpackEmbeddedSnapshot', 1)
-payload = json.dumps(embedded, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
+template = template.replace(needle, 'await decodeEmbeddedSnapshot($("snapshot").textContent)')
+start = template.rfind("<script>", 0, template.index("await decodeEmbeddedSnapshot"))
+end = template.index("</script>", start)
+assert start >= 0
+decoder = "async function decodeEmbeddedSnapshot(text){\n const obj=JSON.parse(text);\n if(obj.codec!==\"gzip-v1\")return obj;\n try {\n  const bytes=Uint8Array.from(atob(obj.data),c=>c.charCodeAt(0));\n  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream(\"gzip\"));\n  return JSON.parse(await new Response(stream).text());\n } catch(error) {\n  const response=await fetch(\"https://raw.githubusercontent.com/Freebielife/DOGS/main/data/snapshot.json?v=\"+Date.now(),{cache:\"no-store\"});\n  if(!response.ok)throw error;\n  const next=await response.json();\n  if(next.token!==obj.token||next.schema!==1||next.updated<obj.updated)throw error;\n  return next;\n }\n}\n"
+template = template[:start+8] + "(async()=>{\\n".replace("\\n","\n") + decoder + template[start+8:end] + "\n})().catch(error=>{console.error(error);const status=document.getElementById('syncStatus');if(status)status.textContent='Не удалось загрузить данные / Data unavailable';});" + template[end:]
 result = template.replace("__SNAPSHOT__", payload)
 if any(x in result for x in ("/*APP*/", "/*STYLE*/", "/*LOADER*/", "/*MARKET_CAP*/",
                              "__PROJECT_ART__", "__PROJECT_BG__", "__BADGE_")):

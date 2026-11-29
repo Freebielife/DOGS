@@ -1,6 +1,8 @@
 """Reject structurally invalid snapshots and look for a truncated packaged page."""
 import json
 import re
+import sys
+from scripts.snapshot_codec import decode
 from decimal import Decimal
 from pathlib import Path
 
@@ -37,15 +39,12 @@ if "rates" in snapshot:
     assert len(rates) > 1
     assert all(a[0] < b[0] for a, b in zip(rates, rates[1:]))
     assert all(0 < price < 1000 for _, price in rates)
+if "--snapshot-only" in sys.argv:
+    print("Snapshot validated independently of HTML.")
+    sys.exit(0)
 page = (root / "index.html").read_text()
 payload = re.search(r'<script id="snapshot" type="application/json">(.*?)</script>', page, re.S)
 assert payload
-embedded = json.loads(payload[1])
-for key in ("trades", "burns"):
-    part = embedded.get(key, {})
-    packed = part.pop("_packedRows", None)
-    if packed is not None:
-        part["rows"] = [dict(zip(packed["keys"], row)) for row in packed["rows"]]
-assert embedded == snapshot
+assert decode(payload[1]) == snapshot
 assert not any(token in page for token in ("/*APP*/", "/*STYLE*/", "/*LOADER*/", "/*MARKET_CAP*/", "__PROJECT_ART__"))
 print("Snapshot and standalone page validated.")

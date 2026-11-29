@@ -10,7 +10,7 @@ API = "https://api.geckoterminal.com/api/v2"
 NATIVE = "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c"
 
 
-def collect(now, master=MASTER):
+def collect_gecko(now, master=MASTER):
     token = raw_friendly(master)
     rows = {}
     for page in range(1, 11):
@@ -40,5 +40,42 @@ def collect(now, master=MASTER):
                 "liquidityUsd": reserve,
             }
         if len(result["data"]) < 20:
-            return {"asOf": now, "rows": list(rows.values())}
+            return {"asOf": now, "rows": list(rows.values()), "source": "geckoterminal"}
     raise RuntimeError("Pool pagination limit reached")
+
+def collect_dexscreener(now, master=MASTER):
+    token = raw_friendly(master)
+    data = fetch(f"/token-pairs/v1/ton/{master}", attempts=1, api="https://api.dexscreener.com")
+    if not isinstance(data, list) or not data:
+        raise ValueError("Empty or invalid DEX Screener pool response")
+    rows = {}
+    for entry in data:
+        if entry["chainId"] != "ton":
+            raise ValueError("Unexpected chain")
+        sides = [entry["baseToken"], entry["quoteToken"]]
+        addresses = [raw_friendly(side["address"]) for side in sides]
+        if addresses.count(token) != 1:
+            raise ValueError("Unexpected pool assets")
+        other = sides[1 - addresses.index(token)]
+        address = entry["pairAddress"]
+        reserve = Decimal(str(entry["liquidity"]["usd"]))
+        if not reserve.is_finite() or reserve < 0:
+            raise ValueError("Invalid liquidity")
+        rows[raw_friendly(address)] = {
+            "address": address, "token": other["address"],
+            "symbol": "TON" if raw_friendly(other["address"]) == raw_friendly(NATIVE) else other["symbol"],
+            "dex": entry["dexId"], "liquidityUsd": str(reserve),
+        }
+    return {"asOf": now, "rows": list(rows.values()), "source": "dexscreener",
+            "coverage": "provider-discovered"}
+
+def collect(now, master=MASTER):
+    try:
+        result = collect_dexscreener(now, master)
+        print("Pools source: dexscreener; rows:", len(result["rows"]), flush=True)
+        return result
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, ArithmeticError) as error:
+        print("DEX Screener unavailable:", type(error).__name__, str(error)[:160], flush=True)
+    result = collect_gecko(now, master)
+    print("Pools source: geckoterminal; rows:", len(result["rows"]), flush=True)
+    return result

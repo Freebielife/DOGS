@@ -1,5 +1,6 @@
 """Discover indexed trading pools by jetton master without changing the trade feed."""
 from decimal import Decimal
+import time
 from urllib.parse import urlencode
 
 from assets import MASTER, fetch
@@ -14,7 +15,9 @@ def collect(now, master=MASTER):
     rows = {}
     for page in range(1, 11):
         query = urlencode({"include": "base_token,quote_token,dex", "page": page})
-        result = fetch(f"/networks/ton/tokens/{master}/pools?{query}", api=API)
+        if page > 1:
+            time.sleep(3)
+        result = fetch(f"/networks/ton/tokens/{master}/pools?{query}", attempts=1, api=API)
         included = {item["id"]: item["attributes"] for item in result.get("included", [])}
         for entry in result["data"]:
             attributes, relations = entry["attributes"], entry["relationships"]

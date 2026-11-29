@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import time
+from urllib.error import HTTPError
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import assets
@@ -49,9 +51,14 @@ def refresh() -> dict:
 
     def stage(key, read, *, interval=0):
         prior = snap.get(key, {})
-        snap.setdefault("refreshStatus", {})[key] = {"attemptedAt": now, "ok": None}
+        status = snap.setdefault("refreshStatus", {})
+        previous_status = status.get(key, {})
+        if key == "pools" and now < int(previous_status.get("retryAfter", 0)):
+            print(key, "BACKOFF until", previous_status["retryAfter"], flush=True)
+            return
         if prior and now - int(prior.get("asOf", 0)) < interval:
             return
+        status[key] = {"attemptedAt": now, "ok": None}
         try:
             result = read(prior)
             if not isinstance(result, dict) or int(result.get("asOf", 0)) <= 0:
@@ -74,6 +81,19 @@ def refresh() -> dict:
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             errors.add(key)
             snap["refreshStatus"][key].update(ok=False, error=type(exc).__name__, lastSuccess=prior.get("asOf"))
+            if key == "pools" and isinstance(exc, HTTPError) and exc.code == 429:
+                failures = int(previous_status.get("rateLimitFailures", 0)) + 1
+                delay = min(21600, 1800 * 2 ** min(failures - 1, 4))
+                header = exc.headers.get("Retry-After") if exc.headers else None
+                if header:
+                    try:
+                        delay = max(delay, int(header))
+                    except ValueError:
+                        try:
+                            delay = max(delay, int(parsedate_to_datetime(header).timestamp()) - now)
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                status[key].update(retryAfter=now + delay, rateLimitFailures=failures)
             snap["errors"] = sorted(errors)
             print(key, "UNAVAILABLE", type(exc).__name__, str(exc)[:200], flush=True)
 

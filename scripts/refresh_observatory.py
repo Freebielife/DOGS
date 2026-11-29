@@ -53,12 +53,14 @@ def refresh() -> dict:
         prior = snap.get(key, {})
         status = snap.setdefault("refreshStatus", {})
         previous_status = status.get(key, {})
-        if key == "pools" and now < int(previous_status.get("retryAfter", 0)):
+        if key == "pools" and previous_status.get("providerVersion") == 2 and now < int(previous_status.get("retryAfter", 0)):
             print(key, "BACKOFF until", previous_status["retryAfter"], flush=True)
             return
-        if prior and now - int(prior.get("asOf", 0)) < interval:
+        if prior and now - int(prior.get("asOf", 0)) < interval and not (key == "pools" and previous_status.get("providerVersion") != 2):
             return
         status[key] = {"attemptedAt": now, "ok": None}
+        if key == "pools":
+            status[key]["providerVersion"] = 2
         try:
             result = read(prior)
             if not isinstance(result, dict) or int(result.get("asOf", 0)) <= 0:
